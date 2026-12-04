@@ -134,6 +134,12 @@ ShellRoot {
             } else if (suite.step === 6) {
                 panel.rows.view.contentY = 3 * panel.rows.step;
                 suite.check("rows were scrolled", panel.rows.view.contentY > 0, true);
+                panel.field.handleKey(Qt.Key_Up, Qt.NoModifier, false);
+            } else if (suite.step === 7) {
+                suite.check("Up at row 0 reveals the top when scrolled away",
+                    panel.rows.view.contentY, panel.rows.view.originY);
+                panel.rows.view.contentY = 3 * panel.rows.step;
+                suite.check("rows were scrolled again", panel.rows.view.contentY > 0, true);
                 panel.reset();
                 suite.check("reset scrolls the rows to the top",
                     panel.rows.view.contentY, panel.rows.view.originY);

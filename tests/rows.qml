@@ -21,7 +21,7 @@ ShellRoot {
     }
 
     // Far more rows than the window shows or cacheBuffer builds.
-    readonly property var entries: {
+    readonly property var pool: {
         const list = [];
         for (let i = 0; i < 40; i++) {
             list.push({
@@ -33,6 +33,9 @@ ShellRoot {
         return list;
     }
 
+    property var entries: suite.pool
+    property int selected: 0
+
     FloatingWindow {
         implicitWidth: Theme.panelWidth
         implicitHeight: Theme.resultsHeight
@@ -41,6 +44,7 @@ ShellRoot {
             id: rows
             anchors.fill: parent
             entries: suite.entries
+            selectedIndex: suite.selected
             title: "Suggestions"
         }
     }
@@ -91,10 +95,48 @@ ShellRoot {
                 suite.check("row scrolled into view requests its icon", shown && shown.requested, true);
                 suite.check("its source is resolved", shown && shown.source !== "", true);
                 rows.reveal(0);
-            } else {
+            } else if (suite.step === 2) {
                 const kept = suite.iconAt(suite.belowFold);
                 suite.check("scrolled back out, the icon stays requested", kept && kept.requested, true);
                 suite.check("revealing the first row brings the header back",
+                    rows.view.contentY, rows.view.originY);
+
+                // Scroll far down so row 0 is evicted, then filter down to a
+                // kept entry plus new ones: ScriptModel shifts ListView's
+                // originY away from -Theme.sectionHeight.
+                suite.selected = 20;
+                rows.reveal(20);
+            } else if (suite.step === 3) {
+                const filtered = [suite.pool[20]];
+                for (let i = 0; i < 19; i++) {
+                    filtered.push({
+                        "name": "Command " + i,
+                        "source": {"providerId": "command"},
+                        "payload": {"icon": ""}
+                    });
+                }
+                suite.selected = 0;
+                suite.entries = filtered;
+            } else if (suite.step === 4) {
+                const row0 = suite.rowAt(0);
+                suite.check("filtered list stays pinned to its shifted originY",
+                    rows.view.contentY, rows.view.originY);
+                suite.check("highlight aligns with row 0 after originY shift",
+                    rows.highlightItem.y, row0 ? row0.y : "missing");
+                suite.selected = 1;
+            } else if (suite.step === 5) {
+                const row1 = suite.rowAt(1);
+                suite.check("highlight moves to row 1 with shifted originY",
+                    rows.highlightItem.y, row1 ? row1.y : "missing");
+
+                // Empty -> non-empty grows the header from 0 to sectionHeight;
+                // the list must still land at the header, not scrolled past it.
+                suite.entries = [];
+            } else if (suite.step === 6) {
+                suite.selected = 0;
+                suite.entries = suite.pool;
+            } else {
+                suite.check("refilling from empty lands at the header",
                     rows.view.contentY, rows.view.originY);
 
                 console.log(suite.failures === 0

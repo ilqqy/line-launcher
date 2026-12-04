@@ -18,7 +18,15 @@ Item {
 
     readonly property real step: Theme.rowHeight + Theme.rowSpacing
 
+    // Where row 0 sits in `list.contentItem` coordinates. A ListView backed by
+    // an incremental model (ScriptModel) may shift `originY` as rows are
+    // inserted or removed, so row 0 is not guaranteed to stay at y = 0; every
+    // row-based coordinate anchors here instead.
+    readonly property real firstRowY: list.originY + (list.headerItem ? list.headerItem.height : 0)
+
     readonly property alias view: list
+    // Exposed for tests.
+    readonly property alias highlightItem: highlight
 
     ListView {
         id: list
@@ -38,8 +46,8 @@ Item {
             values: root.entries
         }
 
-        // Scrolls with the rows. A ListView places its header before the
-        // first item, so rows still start at y = 0 and originY is negative.
+        // Scrolls with the rows. The header sits at `list.originY`, directly
+        // above row 0 (`firstRowY`).
         header: Item {
             width: list.width
             height: root.entries.length > 0 && root.title !== "" ? Theme.sectionHeight : 0
@@ -74,7 +82,7 @@ Item {
             // the newest request first, so they would otherwise load ahead of
             // the icons that are actually visible.
             readonly property bool iconActive: {
-                const top = row.index * root.step;
+                const top = root.firstRowY + row.index * root.step;
                 return top < list.contentY + list.height && top + Theme.rowHeight > list.contentY;
             }
             // Exposed for tests.
@@ -152,17 +160,22 @@ Item {
         parent: list.contentItem
         z: -1
 
-        y: Math.max(0, root.selectedIndex) * root.step
+        // Offset from row 0 glides between selections; adding `firstRowY`
+        // outside the Behavior keeps ListView originY shifts locked to the
+        // rows instead of animating the highlight across them.
+        property real rowOffset: Math.max(0, root.selectedIndex) * root.step
+        Behavior on rowOffset {
+            enabled: root.glide
+            NumberAnimation { duration: root.travel; easing.type: Easing.OutCubic }
+        }
+
+        y: root.firstRowY + highlight.rowOffset
         width: list.width
         height: Theme.rowHeight
         radius: Theme.radiusRow
         color: root.confirming ? Theme.dangerFill : Theme.selectionFill
         opacity: root.selectedIndex >= 0 && root.selectedIndex < list.count ? 1 : 0
 
-        Behavior on y {
-            enabled: root.glide
-            NumberAnimation { duration: root.travel; easing.type: Easing.OutCubic }
-        }
         Behavior on color {
             ColorAnimation { duration: Theme.hoverDuration }
         }
@@ -171,14 +184,27 @@ Item {
     // A new result set is a new page, not a move: the highlight lands on its
     // row and the scroll returns to the top without travelling.
     property bool glide: true
+    property bool scrollResetPending: false
 
     onEntriesChanged: root.resetScroll()
 
     function resetScroll() {
         root.glide = false;
         scroller.stop();
-        list.contentY = list.originY;
-        Qt.callLater(() => root.glide = true);
+        list.positionViewAtBeginning();
+        // `onEntriesChanged` can fire before ScriptModel updates the ListView
+        // and shifts `originY` (e.g. empty -> non-empty or a scrolled filter
+        // shrink), so re-pin once the model update has landed.
+        root.scrollResetPending = true;
+        Qt.callLater(root.finishScrollReset);
+    }
+
+    function finishScrollReset() {
+        if (root.scrollResetPending) {
+            root.scrollResetPending = false;
+            list.positionViewAtBeginning();
+        }
+        root.glide = true;
     }
 
     // Under key auto-repeat each move arrives before the last glide ends.
@@ -213,8 +239,11 @@ Item {
     function reveal(index: int) {
         if (index < 0) return;
 
-        const top = index === 0 ? list.originY : index * root.step;
-        const bottom = index * root.step + Theme.rowHeight;
+        if (index > 0) root.scrollResetPending = false;
+
+        const rowTop = root.firstRowY + index * root.step;
+        const top = index === 0 ? list.originY : rowTop;
+        const bottom = rowTop + Theme.rowHeight;
         const maxY = Math.max(list.originY, list.originY + list.contentHeight - list.height);
 
         let y = scroller.running ? scroller.to : list.contentY;

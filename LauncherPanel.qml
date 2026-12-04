@@ -103,8 +103,7 @@ Item {
 
         const current = root.selected;
         const target = current < 0 ? 0 : Math.max(0, Math.min(count - 1, current + dy));
-        if (target === current) return;
-        root.select(target);
+        if (target !== current) root.select(target);
         rows.reveal(target);
     }
 

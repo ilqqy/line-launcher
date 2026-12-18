@@ -8,6 +8,7 @@ import "root:/" as Root
 Provider {
     id: root
 
+    indexable: true
     providerId: "drun"
 
     // This binding is load-bearing, not decorative: DesktopEntries only starts

@@ -28,9 +28,7 @@ Item {
 
     readonly property string source: {
         if (!root.requested) return "";
-        if (root.name.startsWith("/")) return "file://" + root.name;
-        if (root.name === "") return Quickshell.iconPath(Theme.fallbackIcon, true);
-        return Quickshell.iconPath(root.name, Theme.fallbackIcon);
+        return Theme.resolveIcon(root.name);
     }
 
     readonly property bool missing: root.requested && (root.source === "" || image.status === Image.Error)

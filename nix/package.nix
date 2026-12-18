@@ -3,6 +3,12 @@
   stdenvNoCC,
   writeShellApplication,
   quickshell,
+  socat,
+  wl-clipboard,
+  cliphist,
+  python3,
+  yt-dlp,
+  ffmpeg-headless,
 }: let
   # QML is interpreted, not compiled -- the "build" is a copy into the store.
   # Keeping it a separate derivation means the wrapper below can reference a
@@ -11,16 +17,13 @@
     pname = "line-launcher-qml";
     version = "0.1.0";
 
-    # Only the QML sources, their qmldir and the launch wrapper the QML runs
-    # (launch-app.sh) belong in the store copy: no flake, no nix/, no tests.
-    # Derived from the extensions rather than a hand-kept list, so new
-    # components need no change here.
+    # Keep runtime components, helpers and third-party notices together.
     src = lib.fileset.toSource {
       root = ../.;
       fileset =
         lib.fileset.difference
         (lib.fileset.fileFilter
-          (file: file.hasExt "qml" || file.hasExt "js" || file.name == "qmldir" || file.name == "launch-app.sh")
+          (file: file.hasExt "qml" || file.hasExt "js" || file.name == "qmldir" || builtins.elem file.name ["launch-app.sh" "media.py" "aial-MIT.txt" "wave-launcher-MIT.txt" "rofi-MIT.txt"])
           ../.)
         (lib.fileset.maybeMissing ../tests);
     };
@@ -47,7 +50,7 @@ in
   writeShellApplication {
     name = "line-launcher";
 
-    runtimeInputs = [quickshell];
+    runtimeInputs = [quickshell socat wl-clipboard cliphist python3 yt-dlp ffmpeg-headless];
 
     # Qt only picks an icon theme up from qt6ct/KDE settings; without one it
     # resolves against hicolor alone, which has no generic fallback icons.

@@ -1,9 +1,11 @@
+//@ pragma Env QSG_USE_SIMPLE_ANIMATION_DRIVER=1
 import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import "providers"
+import "calculator.js" as Calculator
 import "rofi-search.js" as RofiSearch
 
 ShellRoot {
@@ -11,9 +13,7 @@ ShellRoot {
 
     // ------------------------------------------------------------- providers
 
-    // The only place in the codebase that names the concrete sources. Adding a
-    // provider is a new file under providers/ plus one line here; ResultList,
-    // ResultItem, SelectionOutline and the ranking below never learn about it.
+    // The static sources share an index. Dynamic providers keep the general matcher.
     readonly property list<Provider> providers: [
         DrunProvider {
             available: !Config.dmenuMode
@@ -22,12 +22,23 @@ ShellRoot {
             available: !Config.dmenuMode
         },
         CommandProvider {
+            id: commands
             available: !Config.dmenuMode
         },
-        DmenuProvider {}
+        DmenuProvider { id: menu }
     ]
 
     readonly property string rawText: frame.text
+
+    // A standalone URL owns the bar. Never pass it to the shell, even when
+    // yt-dlp rejects it (query strings can contain shell metacharacters).
+    readonly property string mediaUrl: {
+        if (Config.dmenuMode || activeProvider || !rawText.includes("://")) return "";
+        const link = rawText.trim();
+        return /^https?:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/i.test(link) ? link : "";
+    }
+    readonly property var answer: !Config.dmenuMode && !mediaUrl && !activeProvider
+        ? Calculator.calculate(rawText) : null
 
     // The provider whose prefix the query opens with, if any.
     readonly property var activeProvider: {
@@ -53,6 +64,13 @@ ShellRoot {
 
     // --------------------------------------------------------------- ranking
 
+    readonly property var catalog: {
+        const records = [];
+        for (const source of providers) {
+            if (source.indexable) records.push(...source.candidates(""));
+        }
+        return RofiSearch.indexRecords(records, drunHistory);
+    }
     readonly property var ranked: shell.rank()
 
     // One matcher over the union of every active provider's candidates, so
@@ -60,13 +78,20 @@ ShellRoot {
     // The matching, the field ranking and the history tie-break are all
     // rofi-search.js -- this function only decides what goes in.
     function rank(): var {
+        if (shell.answer !== null || shell.mediaUrl !== "") return [];
         const active = shell.activeProvider;
         const text = shell.queryText;
 
+        // Only the default ordering separates the static catalog from
+        // literal commands. Other modes keep the general provider merger.
+        const indexed = !active && !Config.dmenuMode && text.trim() !== ""
+            && Config.matchingMethod === "normal" && !Config.normalizeMatch && !Config.sortMatches
+            && shell.providers.every(source => !source.available || source === commands
+                || (source.indexable && source.resultPriority === 0));
         let records = [];
         for (let i = 0; i < shell.providers.length; i++) {
             const provider = shell.providers[i];
-            if (!provider.available) continue;
+            if (!provider.available || (indexed && provider !== commands)) continue;
 
             // With a prefix active, only that provider runs. Otherwise use
             // ordinary unprefixed providers plus sources such as shell
@@ -110,6 +135,11 @@ ShellRoot {
             "useDrunHistory": true,
             "preferNameMatch": Config.preferNameMatch
         };
+        if (indexed) {
+            options.commandsOnly = true;
+            return RofiSearch.searchCatalog(text, shell.catalog, options)
+                .concat(RofiSearch.search(text, records, options));
+        }
         return active === null && !Config.dmenuMode
             ? RofiSearch.searchWithKeyboardFallback(text, records, options)
             : RofiSearch.search(text, records, options);
@@ -120,24 +150,16 @@ ShellRoot {
     property int currentIndex: 0
     readonly property bool confirming: activation.confirming
 
+    // Only an explicit selection follows a result across query edits.
+    property string pickedId: ""
     onRawTextChanged: {
-        // Changing the query always resets the selection; the outline travels
-        // back to the top on the same spring.
-        shell.currentIndex = 0;
         activation.armedItem = null;
+        if (!rawText.trim()) pickedId = "";
     }
-
     onRankedChanged: {
-        if (shell.currentIndex >= shell.ranked.length) {
-            shell.currentIndex = Math.max(0, shell.ranked.length - 1);
-        }
-    }
-
-    function move(delta: int) {
-        if (shell.closing !== shell.closeNone) return;
-        const count = shell.ranked.length;
-        if (count === 0) return;
-        shell.currentIndex = Math.max(0, Math.min(count - 1, shell.currentIndex + delta));
+        const index = pickedId ? ranked.findIndex(item => item.id === pickedId) : -1;
+        if (index < 0) pickedId = "";
+        currentIndex = Math.max(0, index);
     }
 
     // -------------------------------------------------------- launch history
@@ -193,6 +215,7 @@ ShellRoot {
         onLaunch: item => {
             shell.recordLaunch(item);
             item.source.activate(item.payload);
+            if (item.source === menu) server.finish(true);
             shell.close(shell.closeCollapse);
         }
     }
@@ -216,6 +239,7 @@ ShellRoot {
 
     function close(mode: int) {
         if (shell.closing !== shell.closeNone) return;
+        server.finish(false);
         activation.closing = true;
         activation.armedItem = null;
         shell.closing = mode;
@@ -229,13 +253,24 @@ ShellRoot {
         onTriggered: shell.finishClose()
     }
 
+    property bool escapeHeld: false
+    Timer { id: escapeTimeout; interval: 750; onTriggered: shell.releaseEscape() }
+    function releaseEscape() {
+        if (!escapeHeld) return;
+        escapeHeld = false;
+        escapeTimeout.stop();
+        if (!exitTimer.running && closing !== closeNone) finishClose();
+    }
+
     function finishClose() {
+        if (escapeHeld) return;
         if (!Config.resident) {
             Qt.quit();
             return;
         }
         shell.shown = false;
         shell.entered = false;
+        Config.menuDirectory = "";
         shell.resetSession();
     }
 
@@ -246,11 +281,24 @@ ShellRoot {
     // it closes, and is shown again over IPC by launcher.sh --toggle.
     property bool shown: !Config.resident
 
+    ResidentServer {
+        id: server
+        onRequested: verb => {
+            if (verb === "toggle") shell.toggle();
+            else shell.show();
+        }
+        onMenuRequested: directory => {
+            if (shell.shown && shell.closing === shell.closeNone) shell.resetSession();
+            Config.menuDirectory = directory;
+            shell.show();
+        }
+        onAbandoned: shell.hide()
+    }
+
     IpcHandler {
         id: ipc
 
         target: "launcher"
-        // Piped menus run as separate one-off processes and never answer.
         enabled: Config.resident
 
         function toggle(): void {
@@ -274,6 +322,7 @@ ShellRoot {
     }
 
     function show() {
+        if (!server.client && Config.resident) Config.menuDirectory = "";
         if (shell.shown) {
             // Reopened during the exit animation: cancel it, and the entrance
             // runs back from wherever the exit had reached. The window stays
@@ -288,14 +337,15 @@ ShellRoot {
         // The user may have moved to another monitor since the last show.
         // Hyprland's IPC is long connected by now, so this normally resolves
         // on the spot; screenDeadline covers the rest.
-        shell.screenResolved = false;
         if (!shell.hyprlandAvailable || Hyprland.focusedMonitor !== null) shell.resolveScreen();
         shell.shown = true;
     }
 
-    // Every show starts like a fresh launch: empty query, "All", top of the
-    // lists, first result selected, nothing armed for confirmation.
+    // Each show starts with an empty query and nothing armed for confirmation.
     function resetSession() {
+        escapeHeld = false;
+        escapeTimeout.stop();
+        pickedId = "";
         frame.reset();
         shell.currentIndex = 0;
         activation.armedItem = null;
@@ -315,8 +365,6 @@ ShellRoot {
     readonly property bool hyprlandAvailable: (Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") || "") !== ""
 
     function resolveScreen() {
-        if (shell.screenResolved) return;
-
         const monitor = Hyprland.focusedMonitor;
         if (monitor !== null) {
             const screens = Quickshell.screens;
@@ -324,7 +372,7 @@ ShellRoot {
                 const candidate = screens[i];
                 const mapped = Hyprland.monitorFor(candidate);
                 if (mapped === monitor || (mapped !== null && mapped.name === monitor.name)) {
-                    window.screen = candidate;
+                    if (window.screen !== candidate) window.screen = candidate;
                     break;
                 }
             }
@@ -337,7 +385,7 @@ ShellRoot {
 
     Connections {
         target: Hyprland
-        enabled: !shell.screenResolved
+        enabled: !shell.screenResolved || (Config.resident && !shell.shown)
 
         function onFocusedMonitorChanged() {
             shell.resolveScreen();
@@ -363,13 +411,12 @@ ShellRoot {
         id: window
 
         WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+        // Acquire focus when the layer is mapped. Hyprland may clear a grab
+        // immediately on an already mapped transparent layer.
+        WlrLayershell.keyboardFocus: frame.dragging ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
         WlrLayershell.namespace: Config.namespace
 
-        // Anchoring all four sides gives a full-screen surface of a fixed
-        // size: the panel sits in the middle of it, the open/close scale
-        // never clips, and expanding or collapsing the panel never resizes
-        // the surface -- only what is drawn on it changes.
+        // A fixed surface lets the card expand without resizing the Wayland window.
         exclusionMode: ExclusionMode.Ignore
         anchors {
             top: true
@@ -380,19 +427,17 @@ ShellRoot {
 
         color: "transparent"
         visible: shell.screenResolved && shell.shown
-
-        onVisibleChanged: {
-            if (!window.visible) return;
-            frame.focusInput();
-            shell.entered = true;
+        readonly property bool presenting: visible && shell.shown
+        onPresentingChanged: {
+            if (presenting) {
+                frame.focusInput();
+                shell.entered = true;
+            }
         }
 
         Component.onCompleted: {
             Config.devicePixelRatio = Screen.devicePixelRatio;
-            // onVisibleChanged does not fire for a window that was already
-            // visible when it was built -- which is the case whenever the
-            // screen resolved before this component completed.
-            if (window.visible) shell.entered = true;
+            if (presenting) shell.entered = true;
         }
 
         Connections {
@@ -413,93 +458,39 @@ ShellRoot {
         // panel is seen as the grab being cleared, and closes the launcher.
         HyprlandFocusGrab {
             windows: [window]
-            active: shell.hyprlandAvailable && window.visible && shell.closing === shell.closeNone
-            onCleared: shell.close(shell.closeFade)
+            active: shell.hyprlandAvailable && window.presenting && !frame.dragging
+                && shell.closing === shell.closeNone
+            onCleared: if (!frame.dragging && window.presenting) shell.close(shell.closeFade)
         }
 
-        // Open is a fade and a small scale-up; close is the same run
-        // backwards, quick enough to finish before the shell's exit timer.
         Item {
             id: stage
 
-            // The first frames that draw the panel are the expensive ones:
-            // effect shaders compile and layers render for the first time. At
-            // opacity 0 the scene graph skips the panel entirely, so that cost
-            // would land mid-fade and the eased curve would skip ahead. The
-            // panel is drawn at an invisible 1% for a few frames first, and
-            // the fade starts once they are behind it. 1% of the fill is far
-            // below the blur's ignore_alpha, so nothing shows meanwhile.
-            property bool primed: false
-            property int primeFrames: 0
-
-            // A resident launcher enters again on every show, onto a newly
-            // mapped surface; it primes again with it.
-            Connections {
-                target: shell
-                function onEnteredChanged() {
-                    if (shell.entered) return;
-                    stage.primed = false;
-                    stage.primeFrames = 0;
-                }
+            width: Math.min(frame.implicitWidth, parent.width - 40)
+            height: Math.min(frame.implicitHeight, parent.height - 32)
+            x: Config.snap((parent.width - width) / 2)
+            y: Config.snap((parent.height - height) * Theme.panelVerticalBias)
+            visible: shell.shown
+            opacity: Math.max(0, Math.min(1, presence.value))
+            Spring {
+                id: presence
+                value: 0
+                target: shell.entered && shell.closing === shell.closeNone ? 1 : 0
+                response: target ? Theme.openResponse : Theme.closeResponse
+                precision: 0.003
+                enabled: shell.shown
             }
-
-            FrameAnimation {
-                running: shell.entered && !stage.primed
-                onTriggered: {
-                    stage.primeFrames += 1;
-                    if (stage.primeFrames >= 3) stage.primed = true;
-                }
-            }
-
-            width: frame.implicitWidth
-            height: frame.implicitHeight
-            x: Math.round((parent.width - width) / 2)
-            y: Math.round((parent.height - height) * Theme.panelVerticalBias)
-
-            // Closed is the base state; priming is an instant 1% within it.
-            opacity: shell.entered && !stage.primed ? 0.01 : 0
-            scale: Theme.closedScale
-            // The stage is as tall as the expanded panel; scaling about its
-            // top keeps a collapsed bar from drifting during the open.
-            transformOrigin: Item.Top
-
-            // A state with a transition each way, rather than Behaviors, so
-            // each direction always gets its own curve: a Behavior reads its
-            // easing before a binding on `open` has updated it. Interrupting
-            // either direction runs the other from wherever it had reached.
-            states: State {
-                name: "open"
-                when: shell.closing === shell.closeNone && shell.entered && stage.primed
-                PropertyChanges {
-                    stage.opacity: 1
-                    stage.scale: 1
-                }
-            }
-
-            transitions: [
-                Transition {
-                    to: "open"
-                    NumberAnimation {
-                        properties: "opacity,scale"
-                        duration: Theme.openDuration
-                        easing.type: Easing.OutCubic
-                    }
-                },
-                Transition {
-                    from: "open"
-                    NumberAnimation {
-                        properties: "opacity,scale"
-                        duration: Theme.closeDuration
-                        easing.type: Easing.InCubic
-                    }
-                }
-            ]
 
             LauncherPanel {
                 id: frame
 
                 anchors.fill: parent
 
+                stretch: Config.snap(15 * (1 - stage.opacity))
+                answer: shell.answer
+                mediaUrl: shell.mediaUrl
+                mode: Config.dmenuMode ? "menu" : frame.downloadMode ? "download"
+                    : shell.answer !== null ? "calculator" : shell.activeProvider ? "terminal" : "search"
                 results: shell.ranked
                 currentIndex: shell.currentIndex
                 confirming: shell.confirming
@@ -507,16 +498,33 @@ ShellRoot {
 
                 appMode: !Config.dmenuMode && shell.activeProvider === null
                 showRowIcons: !Config.dmenuMode
-                listTitle: Config.dmenuMode ? (Config.prompt || qsTr("Items")) : qsTr("Commands")
+                listTitle: Config.dmenuMode
+                    ? (Config.prompt || (menu.clipboard ? qsTr("Clipboard") : qsTr("Items")))
+                    : qsTr("Commands")
                 placeholder: Config.prompt !== ""
                     ? Config.prompt
                     : (Config.dmenuMode ? qsTr("Search…") : qsTr("Search for apps and commands…"))
 
                 onSelectRequested: index => {
-                    if (shell.closing === shell.closeNone) shell.currentIndex = index;
+                    if (shell.closing !== shell.closeNone) return;
+                    shell.currentIndex = index;
+                    shell.pickedId = shell.rawText.trim() || Config.dmenuMode
+                        ? shell.ranked[index]?.id || "" : "";
                 }
-                onAccepted: activation.activate()
-                onCancelled: shell.close(shell.closeFade)
+                onAccepted: {
+                    if (shell.closing !== shell.closeNone) return;
+                    if (shell.answer !== null) {
+                        Quickshell.execDetached(["wl-copy", "--", shell.answer]);
+                        shell.close(shell.closeFade);
+                    } else activation.activate();
+                }
+                onCancelled: {
+                    shell.escapeHeld = true;
+                    escapeTimeout.restart();
+                    shell.close(shell.closeFade);
+                }
+                onDismissed: shell.close(shell.closeFade)
+                onEscapeReleased: shell.releaseEscape()
                 onKeyActivity: (key, modifiers) => activation.keyActivity(key, modifiers)
             }
         }

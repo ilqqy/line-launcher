@@ -9,6 +9,10 @@ Item {
     readonly property alias text: input.text
     readonly property alias inputItem: input
 
+    signal escapeReleased()
+    property string mode: "search"
+    property var answer: null
+    property real reserve: 0
     property string placeholder: ""
 
     signal accepted()
@@ -23,13 +27,54 @@ Item {
 
     implicitHeight: Theme.searchHeight
 
+    Item {
+        x: Theme.listInset + Theme.rowPaddingX
+        anchors.verticalCenter: parent.verticalCenter
+        width: 20
+        height: 20
+
+        MagnifierGlyph {
+            opacity: root.mode === "search" || root.mode === "menu" ? 1 : 0
+            scale: 0.65 + 0.35 * opacity
+            Behavior on opacity { NumberAnimation { duration: 110 } }
+        }
+
+        Repeater {
+            model: ["terminal", "calculator", "download"]
+            Text {
+                required property string modelData
+                anchors.centerIn: parent
+                text: modelData === "terminal" ? "›_" : modelData === "calculator" ? "=" : "↓"
+                color: Theme.activeAccent
+                font.pixelSize: modelData === "terminal" ? 18 : 24
+                font.weight: Font.DemiBold
+                opacity: root.mode === modelData ? 1 : 0
+                scale: 0.65 + 0.35 * opacity
+                Behavior on opacity { NumberAnimation { duration: 110 } }
+            }
+        }
+    }
+
+    Text {
+        id: result
+        visible: root.answer !== null
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.panelPadding
+        width: Math.min(implicitWidth, parent.width * 0.5)
+        elide: Text.ElideRight
+        text: visible ? "= " + root.answer : ""
+        color: Theme.activeAccent
+        font: input.font
+    }
+
     TextInput {
         id: input
 
         anchors.left: parent.left
-        anchors.leftMargin: Theme.listInset + Theme.rowPaddingX
+        anchors.leftMargin: Theme.listInset + Theme.rowPaddingX + 32
         anchors.right: parent.right
-        anchors.rightMargin: Theme.listInset + Theme.rowPaddingX
+        anchors.rightMargin: Theme.listInset + Theme.rowPaddingX + root.reserve + (result.visible ? result.width + 12 : 0)
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         verticalAlignment: TextInput.AlignVCenter
@@ -83,6 +128,13 @@ Item {
             }
         }
 
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat) {
+                event.accepted = true;
+                root.escapeReleased();
+            }
+        }
+
         Keys.onPressed: event => {
             event.accepted = root.handleKey(event.key, event.modifiers, event.isAutoRepeat);
         }
@@ -114,7 +166,7 @@ Item {
         root.keyActivity(key, modifiers);
 
         if (key === Qt.Key_Escape) {
-            root.cancelled();
+            if (!autoRepeat) root.cancelled();
             return true;
         }
 

@@ -10,6 +10,7 @@ import "root:/" as Root
 Provider {
     id: root
 
+    indexable: true
     providerId: "actions"
 
     readonly property var prepared: {

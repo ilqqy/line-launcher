@@ -109,9 +109,20 @@ Item {
                 }
             }
 
+            Loader {
+                id: preview
+                x: Theme.rowPaddingX
+                anchors.verticalCenter: parent.verticalCenter
+                width: 44
+                height: 32
+                readonly property string imageId: row.modelData?.imageId || ""
+                active: imageId !== "" && row.iconActive && row.visible && Config.dmenuMode
+                sourceComponent: ClipboardPreview { imageId: preview.imageId }
+            }
+
             Text {
-                anchors.left: root.showIcons ? icon.right : parent.left
-                anchors.leftMargin: root.showIcons ? Theme.rowIconGap : Theme.rowPaddingX
+                anchors.left: preview.imageId ? preview.right : root.showIcons ? icon.right : parent.left
+                anchors.leftMargin: root.showIcons || preview.imageId ? Theme.rowIconGap : Theme.rowPaddingX
                 anchors.right: accessory.visible ? accessory.left : parent.right
                 anchors.rightMargin: Theme.rowPaddingX + (accessory.visible ? Theme.searchGap : 0)
                 anchors.verticalCenter: parent.verticalCenter
@@ -160,16 +171,13 @@ Item {
         parent: list.contentItem
         z: -1
 
-        // Offset from row 0 glides between selections; adding `firstRowY`
-        // outside the Behavior keeps ListView originY shifts locked to the
-        // rows instead of animating the highlight across them.
-        property real rowOffset: Math.max(0, root.selectedIndex) * root.step
-        Behavior on rowOffset {
-            enabled: root.glide
-            NumberAnimation { duration: root.travel; easing.type: Easing.OutCubic }
+        Spring {
+            id: highlightMotion
+            target: Math.max(0, root.selectedIndex) * root.step
+            response: Theme.selectionResponse
+            enabled: root.glide && root.visible
         }
-
-        y: root.firstRowY + highlight.rowOffset
+        y: root.firstRowY + Config.snap(highlightMotion.value)
         width: list.width
         height: Theme.rowHeight
         radius: Theme.radiusRow
@@ -190,7 +198,7 @@ Item {
 
     function resetScroll() {
         root.glide = false;
-        scroller.stop();
+        scroller.enabled = false;
         list.positionViewAtBeginning();
         // `onEntriesChanged` can fire before ScriptModel updates the ListView
         // and shifts `originY` (e.g. empty -> non-empty or a scrolled filter
@@ -203,34 +211,21 @@ Item {
         if (root.scrollResetPending) {
             root.scrollResetPending = false;
             list.positionViewAtBeginning();
+            if (root.selectedIndex > 0) list.positionViewAtIndex(root.selectedIndex, ListView.Contain);
         }
         root.glide = true;
     }
 
-    // Under key auto-repeat each move arrives before the last glide ends.
-    // Give each step the repeat's own interval so the highlight keeps up
-    // instead of trailing further behind with every step.
-    property double lastMoveAt: 0
-    property int travel: Theme.highlightDuration
-
-    onSelectedIndexChanged: {
-        const now = Date.now();
-        const gap = now - root.lastMoveAt;
-        root.travel = gap < Theme.highlightDuration
-            ? Math.max(Theme.minTravel, gap)
-            : Theme.highlightDuration;
-        root.lastMoveAt = now;
+    Spring {
+        id: scroller
+        enabled: false
+        response: Theme.selectionResponse
+        onValueChanged: if (enabled) list.contentY = Config.snap(value)
     }
 
-    // --------------------------------------------------------------- scroll
-
-    NumberAnimation {
-        id: scroller
-
+    Connections {
         target: list
-        property: "contentY"
-        duration: Theme.scrollDuration
-        easing.type: Easing.OutCubic
+        function onMovementStarted() { scroller.enabled = false; }
     }
 
     // Scroll just enough to bring a row fully into view; the first row brings
@@ -246,15 +241,17 @@ Item {
         const bottom = rowTop + Theme.rowHeight;
         const maxY = Math.max(list.originY, list.originY + list.contentHeight - list.height);
 
-        let y = scroller.running ? scroller.to : list.contentY;
+        let y = scroller.moving ? scroller.target : list.contentY;
         if (top < y) y = top;
         else if (bottom > y + list.height) y = bottom - list.height;
         y = Math.max(list.originY, Math.min(maxY, y));
-        if (Math.abs(y - list.contentY) < 0.5) return;
-
-        scroller.stop();
-        scroller.from = list.contentY;
-        scroller.to = y;
-        scroller.start();
+        if (!scroller.moving) {
+            if (Math.abs(y - list.contentY) < 0.5) return;
+            scroller.enabled = false;
+            scroller.target = list.contentY;
+            scroller.settle();
+            scroller.enabled = true;
+        }
+        scroller.target = y;
     }
 }

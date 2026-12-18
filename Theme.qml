@@ -335,16 +335,16 @@ Singleton {
 
     // --------------------------------------------------------------- radii
 
-    readonly property int radiusPanel: 12
+    readonly property int radiusPanel: Math.max(0, Math.min(28, Config.data.panelRadius))
     readonly property int radiusRow: 8
 
     // ------------------------------------------------------ sizes, spacing
 
-    readonly property int panelWidth: 750
+    readonly property int panelWidth: Math.max(320, Math.min(2000, Config.data.panelWidth))
     readonly property int panelPadding: 16
     // Where the panel's centre sits, as a fraction of the free height above
     // it: a little above the middle, at the optical centre.
-    readonly property real panelVerticalBias: 0.38
+    readonly property real panelVerticalBias: Math.max(0, Math.min(1, Config.data.verticalBias))
 
     readonly property int searchHeight: 56
     readonly property int searchGap: 12
@@ -360,8 +360,8 @@ Singleton {
     readonly property int rowPaddingX: 8
     readonly property int rowIconGap: 12
     // 8.5 rows under the header: the cut-off half row says "this scrolls".
-    readonly property real listVisibleRows: 8.5
-    readonly property int listPageRows: 8
+    readonly property real listVisibleRows: Math.max(1, Math.min(30, Config.itemsOverride > 0 ? Config.itemsOverride : Config.data.rows))
+    readonly property int listPageRows: Math.floor(root.listVisibleRows)
 
     readonly property int shadowBlur: 48
     readonly property int shadowOffsetY: 16
@@ -380,26 +380,31 @@ Singleton {
     // --------------------------------------------------------------- icons
 
     readonly property string fallbackIcon: "application-x-executable"
+    property var iconPaths: new Map()
+    Connections {
+        target: DesktopEntries
+        function onApplicationsChanged() { root.iconPaths = new Map(); }
+    }
+
+    function resolveIcon(name: string): string {
+        if (name.startsWith("/")) return "file://" + name;
+        if (!iconPaths.has(name)) {
+            const path = name ? Quickshell.iconPath(name, fallbackIcon) : Quickshell.iconPath(fallbackIcon, true);
+            iconPaths.set(name, path);
+        }
+        return iconPaths.get(name);
+    }
+
     readonly property string commandIcon: "utilities-terminal"
 
     // ----------------------------------------------------------- durations
 
-    // Open and close are the same gesture run both ways. Close is quicker
-    // because the shell quits on a fixed clock -- 120ms after Esc or a click
-    // outside, 160ms after a launch -- and the last frame has to land before
-    // the earlier of the two.
-    readonly property int openDuration: 150
-    readonly property int closeDuration: 110
-    readonly property real closedScale: 0.97
-
-    // Expanding to show results and collapsing back; the results fade in
-    // over a little less.
-    readonly property int expandDuration: 180
+    // Spring response in seconds. Closing must fit within the 120 ms fade.
+    readonly property real openResponse: 0.145
+    readonly property real closeResponse: 0.095
+    readonly property real expandResponse: 0.125
+    readonly property real selectionResponse: 0.1
     readonly property int revealFadeDuration: 140
-
-    readonly property int highlightDuration: 110
-    readonly property int minTravel: 33
-    readonly property int scrollDuration: 160
     readonly property int hoverDuration: 100
     readonly property int fadeDuration: 120
     readonly property int caretBlink: 530

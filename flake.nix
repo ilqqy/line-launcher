@@ -50,6 +50,12 @@
           pkgs.qt6.qtdeclarative # also carries qmlls, qmllint and qmlformat
           pkgs.qt6.qtsvg
           pkgs.qt6.qtimageformats
+          pkgs.socat
+          pkgs.wl-clipboard
+          pkgs.cliphist
+          pkgs.python3
+          pkgs.yt-dlp
+          pkgs.ffmpeg-headless
           pkgs.shellcheck
           pkgs.alejandra
         ];

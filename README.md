@@ -31,15 +31,16 @@ replaces rofi for applications, shell commands, custom actions and
 - One ranked list for applications, custom actions and shell commands;
   applications and actions rank above command candidates.
 - English/Russian keyboard-layout fallback: `вшысщкв` finds Discord.
-- Opens as the search bar alone and expands downward, 180 ms, to fit the
+- Opens as the search bar alone and expands downward to fit the
   results once you type; clearing the query collapses it again.
 - A single result list: icon and name per row, a gliding selection
   highlight, and a section header naming what is shown.
 - Shell-command mode (`>` prefix) and dmenu mode (piped stdin, e.g. the
   clipboard picker) in the same list.
 - Confirm-before-running for dangerous actions.
-- Open: fade and scale-up (0.97 to 1, 150 ms ease-out). Close: the reverse
-  (110 ms ease-in).
+- Damped springs for panel size, selection and scrolling. The panel edges
+  settle around stationary text as the launcher opens.
+- Inline arithmetic, searchable clipboard previews and automatic media downloads.
 - Light or dark following the active pywal, wallust or matugen palette, with
   an automatically chosen readable accent; palette changes apply live.
 - System icon theme with a generic fallback icon and a drawn letter tile when
@@ -135,10 +136,8 @@ their icons up only once they scroll into view.
 Hyprland 0.55+ Lua configuration:
 
 ```lua
-hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("line-launcher --toggle"))
-hl.bind("SUPER + V", hl.dsp.exec_cmd(
-  "cliphist list | line-launcher | cliphist decode | wl-copy"
-))
+hl.bind("Super_L", hl.dsp.exec_cmd("line-launcher --toggle"), { release = true })
+hl.bind("SUPER + V", hl.dsp.exec_cmd("line-launcher --clipboard"))
 
 hl.layer_rule({
   match = { namespace = "line-launcher" },
@@ -172,10 +171,10 @@ A custom namespace (`--namespace NAME`) needs the same rule with that name.
 
 By default every `--toggle` starts a new Quickshell process, and most of the
 time before the panel appears is Quickshell starting up and compiling the
-QML. A resident launcher pays that once: one process stays running with its
-window hidden, and `--toggle` shows and hides it. Measured on one machine
-(Hyprland, 240 Hz), from running `--toggle` to the first visible frame:
-226 ms cold, 72 ms resident, of which about 35 ms is the `qs ipc` call.
+QML. A resident launcher pays that once: one process stays running with
+its search index ready. Closing the panel unmaps the Wayland layer. Opening
+it maps the layer with keyboard focus so Hyprland can deliver input to the
+search field immediately.
 
 With the modules, set
 
@@ -192,9 +191,8 @@ compositor's autostart or a unit of your own.
 How it behaves:
 
 - `--toggle`, and a plain `line-launcher` from a terminal, go to the resident
-  launcher over Quickshell IPC. When it is not running (not started, or
-  between a crash and its restart) or does not answer, they start a one-off
-  launcher exactly as without it.
+  launcher over a per-display Unix socket using `socat`. The wrapper falls
+  back to Quickshell IPC and finally to a one-off launcher.
 - Every show starts clean: empty query, collapsed, list scrolled to the top,
   the first result selected, no action waiting for confirmation, and the
   panel on the monitor that has focus at that moment.
@@ -207,10 +205,9 @@ How it behaves:
 - `--items`, `--prompt`, `--config` and `--namespace` cannot be applied to a
   process that is already running. With any of them, `--toggle` opens a
   one-off launcher; pass them to `--daemon` to configure the resident one.
-- Piped menus (`cliphist list | line-launcher`) are always one-off processes.
-  The resident launcher runs `resident.qml`, a symlink to `shell.qml`, which
-  Quickshell treats as a separate configuration: one-off launchers and menus
-  never answer its IPC, and `--toggle`'s `qs kill` never reaches it.
+- Piped menus use the same resident process. A second menu request cancels
+  the open picker and returns no selection to either caller. With per-call
+  options or without the socket, each menu gets its own process.
 
 The IPC target can be called directly, with the QML directory the wrapper
 exports as `LINE_LAUNCHER_QML_DIR`:
@@ -221,10 +218,7 @@ qs ipc --path "$qml_dir/resident.qml" call launcher toggle   # or show, hide
 
 Trade-offs:
 
-- Memory: an idle Quickshell process with the launcher loaded stays in memory
-  for the whole session. Measured hidden: about 50 MB PSS (130 MB RSS)
-  before the first show, about 77 MB PSS (175 MB RSS) once it has been shown,
-  flat over further shows.
+- Memory usage includes a resident Quickshell process and the search index.
 - Environment: the service gets the systemd user manager's environment, not
   the compositor's, and applications launched from it inherit that. The
   session's `WAYLAND_DISPLAY`, `XDG_DATA_DIRS`, `PATH` and Qt variables must
@@ -257,11 +251,11 @@ Typing (anything but whitespace) expands the panel downward to fit the
 results, up to 433 px tall, and it follows their count as you type; a query
 with no matches leaves room for "No Results". Clearing the query collapses
 it back to the bar, with the list back at its top and the first result
-selected. Piped menus and `>` mode are always expanded. While collapsed,
-Up/Down/Tab/PageUp/PageDown and Enter do nothing.
+selected. Piped menus and `>` mode are always expanded. When the search bar is empty,
+navigation and Enter do nothing.
 
-Only the panel's height animates, inside a fixed-size surface: the layer
-surface covers the whole monitor and is never resized, and the list keeps
+While filtering, the panel height animates inside a fixed-size surface.
+The layer surface covers the whole monitor and is never resized, and the list keeps
 its full height under the panel's clip, so nothing is re-laid out per frame.
 The surface takes input only where the panel is drawn, so clicks anywhere
 else -- including just below a collapsed bar -- reach the windows
@@ -282,6 +276,25 @@ If the query matches no application or action, the other keyboard layout
 
 Applications with `Terminal=true` run in `terminal` (or `$TERMINAL`); with
 neither set they run without a terminal and a warning is logged.
+
+The launcher keeps a manually selected result when it still matches an
+edited query. An index of individual characters and adjacent pairs narrows
+the default application search before the rofi matcher checks each field.
+
+### Calculator and media
+
+Type `(125+25)*1.23` to see `184.5` in the bar. Enter copies the result.
+The calculator supports parentheses, decimal commas, powers (`^`), factorials
+and remainders (`%`). Use `>` to force shell mode.
+
+Paste an HTTP or HTTPS media link on its own. After 150 ms the download
+starts automatically. Editing the link or dismissing the bar cancels the job.
+Unsupported links leave download mode. Command and clipboard searches never
+trigger downloads.
+After completion, drag the thumbnail to another app or press Enter to open
+the file. Downloads go to `~/Downloads` by default. The helper caches a hash
+of each URL and a content hash to reuse completed files in that directory.
+Removing the file allows a fresh download.
 
 ### Shell commands
 
@@ -328,13 +341,18 @@ prints the chosen line to stdout and exits 0; Esc prints nothing and exits 1:
 
 ```sh
 printf 'first\nsecond\n' | line-launcher
-cliphist list | line-launcher | cliphist decode | wl-copy
+line-launcher --clipboard
 ```
 
-Lines are shown as rows under an "Items" header (or the `--prompt` text),
-without icons. A line containing tabs shows its
-second column but returns the whole line, as rofi's `-display-columns 2` does
-for `cliphist`. Displayed lines are cut at `maxCharacters`.
+A tab-separated line displays its second column and returns the original
+line. Labels are shortened at `maxCharacters`. Cliphist images are decoded
+as they scroll into view and cached in the private menu directory until it
+closes. `--clipboard` runs `cliphist list` and only calls `cliphist decode`
+and `wl-copy` after a selection. Escape leaves the clipboard unchanged.
+
+Likely passwords and tokens in numeric-ID rows are masked by default. This
+heuristic can miss secrets or mask ordinary text. The original data remains
+in cliphist and is returned unchanged when selected.
 
 ### Where launched programs run
 
@@ -385,9 +403,8 @@ menus print the chosen line and start nothing. `uwsm app` is not used.
 Hover selects only when the pointer actually moves, so a pointer resting
 where the panel opens does not take the selection from the keyboard.
 
-Closing animates (fade and scale-down) after Esc, a launch, or a click
-outside. Closing through `line-launcher --toggle` is instant: the wrapper
-ends the running instance with `qs kill`.
+Closing fades the panel. Holding Escape retains keyboard focus until release
+with a 750 ms timeout. A non-resident `--toggle` closes immediately.
 
 ## Configuration
 
@@ -410,6 +427,12 @@ ends the running instance with `qs kill`.
 | `colors.accent` | `null` | static fallback accent |
 | `colors.danger` | `"#d75f5f"` | confirm-state colour |
 | `stylix.enable` | `false` | take the colour fallbacks from Stylix base05, base00, base0D |
+| `panelWidth` | `750` | panel width in logical pixels (320–2000) |
+| `panelRadius` | `12` | panel corner radius (0–28) |
+| `verticalBias` | `0.38` | position from top (0) to bottom (1) |
+| `rows` | `8.5` | visible results (1–30), including partial rows |
+| `maskSecrets` | `true` | hide likely secrets in clipboard previews |
+| `downloadDirectory` | `null` | path for media files, defaults to `~/Downloads` |
 | `maxCharacters` | `60` | display cut for dmenu lines |
 | `actions` | `[]` | custom actions (`name`, `exec`, `icon`, `confirm`, `terminal`) |
 
@@ -461,11 +484,12 @@ line-launcher [OPTIONS]
 | `--prompt TEXT` | placeholder text; in dmenu mode also the list header |
 | `--config PATH` | use an alternate `config.json` |
 | `-n NAME`, `--namespace NAME` | layer-shell namespace (default `line-launcher`) |
-| `--items N` | validated and accepted; no effect on the current interface |
+| `--items N` | override visible rows, capped at 30 |
+| `--clipboard` | open the cliphist picker, used alone |
 | `-h`, `--help` | usage |
 
 Without `--toggle`, a second launcher does not stack on top of a running one
-(Quickshell `--no-duplicate`); piped invocations are independent. A second
+(Quickshell `--no-duplicate`); a second resident menu request cancels the first. A second
 `--daemon` exits at once while one is running.
 
 ## Theming
@@ -496,7 +520,8 @@ value the panel draws with:
 | radii | `radiusPanel` 12, `radiusRow` 8 |
 | sizes, spacing | `panelWidth` 750, `searchHeight` 56, `sectionHeight` 30, `rowHeight` 40, `rowIconSize` 20, `listVisibleRows` 8.5, `listPageRows` 8, `shadowBlur` 48, `shadowOffsetY` 16, `emptyHeight` 128, `panelVerticalBias` 0.38, and the rest of the group; `resultsHeight`/`panelHeight` (the expanded height) are derived |
 | icons | `fallbackIcon` (`application-x-executable`), `commandIcon` (`utilities-terminal`) |
-| durations (ms) | `openDuration` 150, `closeDuration` 110, `closedScale` 0.97, `expandDuration` 180, `revealFadeDuration` 140, `highlightDuration` 110, `scrollDuration` 160, `hoverDuration` 100, `fadeDuration` 120, `caretBlink` 530 |
+| spring responses (s) | `openResponse` 0.145, `closeResponse` 0.095, `expandResponse` 0.125, `selectionResponse` 0.1 |
+| durations (ms) | `revealFadeDuration` 140, `hoverDuration` 100, `fadeDuration` 120, `caretBlink` 530 |
 
 To change the look, edit the tokens and restart the launcher (or rebuild the
 package). Colour tokens choose per mode with `root.dark ? <dark> : <light>`.
@@ -505,9 +530,7 @@ Constraints:
 - `panelFill` alpha must stay above the layer rule's `ignore_alpha` (0.15),
   or the blur behind the panel is dropped; `shadowColor` alpha must stay
   below it, or the shadow region gets blurred too.
-- `closeDuration` must stay below 120 ms: the launcher quits 120 ms after Esc
-  or a click outside (160 ms after a launch), and the last frame has to land
-  first.
+- Keep the closing spring short enough for the 120 ms fade.
 
 ## Files and state
 
@@ -517,7 +540,9 @@ Constraints:
 | `$XDG_CONFIG_HOME/line-launcher/config.json` | user configuration |
 | `$XDG_CACHE_HOME/line-launcher.druncache` | application/action launch history (rofi format, 25 entries) |
 | `$XDG_STATE_HOME/line-launcher/history.json` | shell-command history |
-| `$XDG_RUNTIME_DIR/line-launcher-$UID-resident.pid` | pid of the resident launcher; `--toggle` skips IPC unless it is alive |
+| `$XDG_RUNTIME_DIR/line-launcher-$UID-resident.pid` | pid hint for the fallback IPC path |
+| `$XDG_RUNTIME_DIR/line-launcher-<display>.sock` | resident control socket |
+| `$XDG_CACHE_HOME/line-launcher/media/` | media file references, hashes and thumbnails |
 
 ## Development and tests
 
@@ -526,6 +551,10 @@ nix develop          # quickshell, Qt tooling, shellcheck, alejandra
 QS_ICON_THEME=Papirus-Dark qs -p .    # run the checkout (any icon theme name)
 ./launcher.sh --toggle               # or through the wrapper script, with qs on PATH
 ```
+
+The Nix package and dev shell include `socat`, `cliphist`, `wl-clipboard`,
+Python 3.11+, `yt-dlp` and FFmpeg. For a checkout outside Nix, install these
+tools on your PATH to enable the matching features.
 
 ### Test suite
 
@@ -589,8 +618,6 @@ against that.
   `services.xserver.enable`); with it, the same icons load in about 80 ms.
 - Without a resident launcher, `--toggle` closes instantly, without the close
   animation.
-- The panel size is fixed by `Theme.qml`; there are no layout options in
-  `config.json`.
 
 ## Troubleshooting
 
@@ -629,4 +656,7 @@ the search, ranking and history logic from
 [Rofi](https://github.com/davatorium/rofi) (MIT). Both licences are reproduced
 in [`licenses/`](licenses/).
 
-Everything else is MIT licensed; see [LICENSE](LICENSE).
+The spring and arithmetic parser are adapted from
+[Kalkaro/aial](https://github.com/Kalkaro/aial/tree/85857a1ebab481dd548bbb712685b82c44c2a558).
+Its [MIT notice](licenses/aial-MIT.txt) is included. See [LICENSE](LICENSE)
+for Line Launcher’s licence.

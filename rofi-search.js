@@ -631,6 +631,61 @@ function parseMatchFields(spec) {
     return enabled;
 }
 
+// AIAL's posting-list idea, limited to static application/action records.
+// The smallest matching list is only a prefilter. The rofi field matcher
+// still checks every token, including exclusions, before we emit a result.
+function indexRecords(records, history) {
+    var ordered = sortApplicationsLikeRofi(records, history);
+    var postings = new Map();
+    for (var i = 0; i < ordered.length; i++) {
+        var app = ordered[i];
+        var text = [app.name, app.genericName, app.exec, app.comment]
+            .concat(app.categories, app.keywords).join(" ").toLowerCase();
+        for (var j = 0; j < text.length; j++) {
+            for (var len = 1; len <= 2 && j + len <= text.length; len++) {
+                var key = text.slice(j, j + len);
+                var list = postings.get(key);
+                if (!list) postings.set(key, list = []);
+                if (list[list.length - 1] !== app) list.push(app);
+            }
+        }
+    }
+    return { ordered: ordered, postings: postings };
+}
+
+function indexedMatches(query, index, options) {
+    var words = query.toLowerCase().trim().split(/\s+/);
+    var candidates = index.ordered;
+    for (var i = 0; i < words.length; i++) {
+        var word = words[i];
+        if (word[0] === "-" || /[^\x20-\x7e]/.test(word)) continue;
+        var size = Math.min(2, word.length);
+        for (var j = 0; j + size <= word.length; j++) {
+            var list = index.postings.get(word.slice(j, j + size));
+            if (!list) return [];
+            if (list.length < candidates.length) candidates = list;
+        }
+    }
+    var tokens = createTokens(query, options);
+    var buckets = [[], [], [], [], [], []];
+    for (var k = 0; k < candidates.length; k++) {
+        var record = candidates[k];
+        if (!drunTokenMatch(tokens, record, options)) continue;
+        var rank = options.preferNameMatch ? matchFieldRank(tokens, record, options) : 0;
+        buckets[rank].push(record.entry);
+    }
+    return [].concat.apply([], buckets);
+}
+
+function searchCatalog(query, index, options) {
+    var fields = { matchFields: parseMatchFields(options.matchFieldsSpec),
+        preferNameMatch: options.preferNameMatch };
+    var direct = indexedMatches(query, index, fields);
+    if (direct.length) return direct;
+    var alternate = oppositeKeyboardLayout(query);
+    return alternate ? indexedMatches(alternate, index, fields) : [];
+}
+
 function search(query, applications, options) {
     var trimmed = (query || "").trim();
     if (trimmed.length === 0)
@@ -675,20 +730,30 @@ function search(query, applications, options) {
     if (options && options.useDrunHistory === false)
         useDrunHistory = false;
 
+    // A command-only source already supplies the exact text first, followed
+    // by history in recency order. No alphabetical or history sort is needed.
+    if (options && options.commandsOnly) {
+        var commandOptions = { matchingMethod: "normal", matchingNegateChar: "", matchFields: { name: true } };
+        var parts = createTokens(trimmed, commandOptions);
+        return applications.filter(function(app) {
+            return drunTokenMatch(parts, app, commandOptions);
+        }).map(function(app) { return app.entry; });
+    }
+
     var appList = applications;
     if (useDrunHistory && options && options.drunHistory)
         appList = sortApplicationsLikeRofi(applications, options.drunHistory);
 
+    var literalOptions = { matchingMethod: "normal", matchingNegateChar: "", matchFields: { name: true } };
+    var literalTokens;
     var results = [];
 
     for (var i = 0; i < appList.length; i++) {
         var app = appList[i];
         var literal = app.entry && app.entry.source && app.entry.source.literalMatching;
-        var matchOptions = literal ? {
-            matchingMethod: "normal", matchingNegateChar: "",
-            matchFields: { name: true }
-        } : searchOptions;
-        var matchTokens = literal ? createTokens(trimmed, matchOptions) : tokens;
+        if (literal && !literalTokens) literalTokens = createTokens(trimmed, literalOptions);
+        var matchOptions = literal ? literalOptions : searchOptions;
+        var matchTokens = literal ? literalTokens : tokens;
         if (!drunTokenMatch(matchTokens, app, matchOptions))
             continue;
 

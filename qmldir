@@ -11,3 +11,7 @@ AppIcon 1.0 AppIcon.qml
 ResultRows 1.0 ResultRows.qml
 EmptyState 1.0 EmptyState.qml
 LauncherPanel 1.0 LauncherPanel.qml
+Spring 1.0 Spring.qml
+ResidentServer 1.0 ResidentServer.qml
+MediaBar 1.0 MediaBar.qml
+ClipboardPreview 1.0 ClipboardPreview.qml

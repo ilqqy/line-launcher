@@ -48,6 +48,9 @@ QtObject {
     // Its prefix still switches to that provider exclusively when typed.
     property bool participatesWithoutPrefix: false
 
+    // Static records eligible for the shared drun index.
+    property bool indexable: false
+
     // Lower values are shown first when multiple providers participate in a
     // combined search. Matching still determines the order within a provider.
     // This keeps an exact copy of the typed shell command from hiding a real

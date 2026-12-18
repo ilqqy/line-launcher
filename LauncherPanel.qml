@@ -19,6 +19,12 @@ Item {
 
     // ------------------------------------------------------------- inputs
 
+    property real stretch: 0
+    property string mode: "search"
+    property var answer: null
+    property string mediaUrl: ""
+    readonly property bool downloadMode: mediaUrl !== "" && !media.unsupported
+    readonly property bool dragging: media.dragging
     property var results: []
     // Index into `results`, i.e. the shell's currentIndex. -1 means nothing
     // is selected.
@@ -44,11 +50,13 @@ Item {
 
     // Results show while there is a query. Piped menus and ">" commands are
     // lists in their own right and always show.
-    readonly property bool expanded: !root.appMode || root.text.trim().length > 0
+    readonly property bool expanded: !downloadMode && answer === null && (!root.appMode || root.text.trim().length > 0)
 
     signal selectRequested(int index)
     signal accepted()
     signal cancelled()
+    signal dismissed()
+    signal escapeReleased()
     signal keyActivity(int key, int modifiers)
 
     function focusInput() {
@@ -109,7 +117,12 @@ Item {
 
     // Enter on a collapsed bar does nothing: there is nothing shown to run.
     function accept() {
-        if (!root.expanded) return;
+        if (root.closing) return;
+        if (root.downloadMode) {
+            media.accept();
+            return;
+        }
+        if (!root.expanded && root.answer === null) return;
         root.accepted();
     }
 
@@ -132,7 +145,7 @@ Item {
     // list's full height, or room for the empty-state message.
     readonly property int revealHeight: {
         const count = root.results.length;
-        if (count === 0) return Theme.emptyHeight;
+        if (count === 0) return Math.min(Theme.emptyHeight, Theme.resultsHeight);
         const content = 2 * Theme.listPaddingY + Theme.sectionHeight + count * rows.step;
         return Math.min(Theme.resultsHeight, content);
     }
@@ -150,27 +163,34 @@ Item {
         color: Theme.shadowColor
     }
 
+    Spring {
+        id: expansion
+        target: root.expanded ? Theme.resultsY + root.revealHeight : Theme.searchHeight
+        enabled: root.animate && root.visible
+        response: Theme.expandResponse
+    }
+
     Rectangle {
         id: container
 
         anchors.top: parent.top
-        width: parent.width
-        height: root.expanded ? Theme.resultsY + root.revealHeight : Theme.searchHeight
+        x: -root.stretch
+        width: parent.width + 2 * root.stretch
+        height: Config.snap(Math.min(root.height, expansion.value))
         radius: Theme.radiusPanel
         color: Theme.panelFill
         border.width: 1
         border.color: Theme.panelBorder
         clip: true
 
-        Behavior on height {
-            enabled: root.animate
-            NumberAnimation { duration: Theme.expandDuration; easing.type: Easing.OutCubic }
-        }
-
         SearchField {
             id: field
-
-            width: parent.width
+            x: root.stretch
+            width: root.width
+            mode: root.mode
+            answer: root.answer
+            reserve: root.downloadMode ? media.width + 12 : 0
+            onEscapeReleased: root.escapeReleased()
             height: Theme.searchHeight
             placeholder: root.placeholder
 
@@ -183,13 +203,24 @@ Item {
             onPageDown: root.navigate(Theme.listPageRows)
         }
 
+        MediaBar {
+            id: media
+            visible: root.downloadMode
+            url: root.closing ? "" : root.mediaUrl
+            width: Math.min(root.width * 0.48, 330)
+            height: Theme.searchHeight
+            x: root.stretch + root.width - width - 12
+            onDismissed: root.dismissed()
+        }
+
         // The divider, header and rows sit below the bar, so the clip keeps
         // them out of a collapsed panel; the fade softens the reveal.
         Item {
             id: revealed
 
+            x: root.stretch
             y: Theme.searchHeight
-            width: parent.width
+            width: root.width
             height: Theme.resultsHeight + 1
 
             opacity: root.expanded ? 1 : 0
@@ -214,7 +245,7 @@ Item {
                 x: Theme.listInset
                 y: 1
                 width: parent.width - 2 * Theme.listInset
-                height: Theme.resultsHeight
+                height: Math.min(Theme.resultsHeight, root.height - Theme.resultsY)
 
                 entries: root.results
                 selectedIndex: root.selected

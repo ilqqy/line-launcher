@@ -78,6 +78,10 @@ Provider {
         historyFile.setText(JSON.stringify(root.history));
     }
 
+    readonly property var preparedHistory: history.map((entry, i) => root.candidate({
+        "name": entry, "id": "command:" + entry, "payload": entry, "order": i + 1
+    }))
+
     function candidates(text: string): var {
         const typed = text.trim();
         const out = [];
@@ -91,17 +95,9 @@ Provider {
             }));
         }
 
-        for (let i = 0; i < root.history.length; i++) {
-            const entry = root.history[i];
-            if (entry === typed) continue;
-            out.push(root.candidate({
-                "name": entry,
-                "id": "command:" + entry,
-                "payload": entry,
-                "order": out.length
-            }));
+        for (const record of root.preparedHistory) {
+            if (record.name !== typed) out.push(record);
         }
-
         return out;
     }
 

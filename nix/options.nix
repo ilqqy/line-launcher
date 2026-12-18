@@ -21,7 +21,7 @@ in rec {
       icon = mkOption {
         type = types.nullOr types.str;
         default = null;
-        description = "Deprecated compatibility option; result icons are no longer rendered.";
+        description = "Icon name or absolute path for this action.";
         example = "system-shutdown";
       };
 
@@ -71,6 +71,42 @@ in rec {
         systemd integration do this); applications launched from it inherit
         that environment. See the README for the other trade-offs.
       '';
+    };
+
+    panelWidth = mkOption {
+      type = types.ints.between 320 2000;
+      default = 750;
+      description = "Panel width in logical pixels, limited by the screen.";
+    };
+
+    panelRadius = mkOption {
+      type = types.ints.between 0 28;
+      default = 12;
+      description = "Panel corner radius in logical pixels.";
+    };
+
+    verticalBias = mkOption {
+      type = types.numbers.between 0.0 1.0;
+      default = 0.38;
+      description = "Vertical position in the available space, from top to bottom.";
+    };
+
+    rows = mkOption {
+      type = types.numbers.between 1 30;
+      default = 8.5;
+      description = "Maximum visible rows. A fractional value hints that more results follow.";
+    };
+
+    maskSecrets = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Mask likely passwords and tokens in cliphist-style rows.";
+    };
+
+    downloadDirectory = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Destination for automatic media downloads. Defaults to ~/Downloads.";
     };
 
     font = mkOption {
@@ -391,6 +427,12 @@ in rec {
         inherit
           (cfg)
           font
+          panelWidth
+          panelRadius
+          verticalBias
+          rows
+          maskSecrets
+          downloadDirectory
           colorsFile
           colorsFormat
           accentKey

@@ -22,6 +22,7 @@ Options:
   --toggle          close the running launcher, or open it if it is not running
   --daemon          run the resident launcher: start hidden and stay running,
                     shown and hidden by --toggle over IPC (see README)
+  --clipboard       pick from cliphist and copy only after selection
   --items N         show N result rows for this invocation
   --prompt TEXT     placeholder text for the input field
   --config PATH     use an alternate config.json
@@ -48,6 +49,15 @@ if [ -z "$qml_dir" ]; then
 	qml_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fi
 
+# Never start wl-copy after cancellation. A pipeline ending in wl-copy
+# would replace the current clipboard with empty input on Escape.
+if [ "$#" -eq 1 ] && [ "$1" = --clipboard ]; then
+	selection=$(cliphist list | "$0") || exit 1
+	[ -n "$selection" ] || exit 1
+	printf '%s\n' "$selection" | cliphist decode | wl-copy
+	exit 0
+fi
+
 items=
 items_set=
 prompt=
@@ -60,7 +70,7 @@ one_off_options=
 
 # Only --daemon may put a process in resident mode; an inherited value (a
 # terminal launched from the resident launcher, say) must not.
-unset LINE_LAUNCHER_RESIDENT
+unset LINE_LAUNCHER_RESIDENT LINE_LAUNCHER_SOCKET
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -175,7 +185,16 @@ resident_path=$qml_dir/resident.qml
 # --toggle when no resident launcher is running.
 resident_pid_file=${XDG_RUNTIME_DIR:-/tmp}/line-launcher-$UID-resident.pid
 
+# A private, per-display socket. The stock qs IPC path is still usable
+# with an older daemon, or on installations without socat.
+socket=
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v socat >/dev/null; then
+	display=${WAYLAND_DISPLAY:-default}
+	socket=$XDG_RUNTIME_DIR/line-launcher-${display//[^a-zA-Z0-9_.-]/_}.sock
+fi
+
 if [ -n "$daemon" ]; then
+	export LINE_LAUNCHER_SOCKET=$socket
 	unset LINE_LAUNCHER_DMENU_IN LINE_LAUNCHER_DMENU_OUT
 	export LINE_LAUNCHER_RESIDENT=1
 	printf '%s\n' "$$" >"$resident_pid_file"
@@ -192,6 +211,14 @@ resident_alive() {
 	kill -0 "$pid" 2>/dev/null
 }
 
+resident_request() {
+	[ -n "$socket" ] && [ -S "$socket" ] || return 1
+	# Keep the write side open after stdin EOF while a picker waits for input.
+	local timeout=2
+	if [[ $1 == "menu "* ]]; then timeout=86400; fi
+	socat -T "$timeout" -t "$timeout" - "UNIX-CONNECT:$socket,shut-none" <<<"$1" 2>/dev/null
+}
+
 # Piped stdin is a menu, unless this is --toggle.
 dmenu=
 if [ -z "$toggle" ] && [ ! -t 0 ]; then
@@ -201,10 +228,13 @@ fi
 # A running resident launcher answers first; nothing else is spawned. If none
 # answers -- not running, mid-restart after a crash, too old to know the
 # call -- fall through to the one-off launcher below.
-if [ -z "$dmenu" ] && [ -z "$one_off_options" ] && resident_alive; then
+if [ -z "$dmenu" ] && [ -z "$one_off_options" ]; then
 	call=show
 	if [ -n "$toggle" ]; then call=toggle; fi
-	if qs ipc --path "$resident_path" call launcher "$call" >/dev/null 2>&1; then
+	if [ "$(resident_request "$call")" = ok ]; then
+		exit 0
+	fi
+	if resident_alive && qs ipc --path "$resident_path" call launcher "$call" >/dev/null 2>&1; then
 		exit 0
 	fi
 fi
@@ -221,6 +251,14 @@ if [ -n "$dmenu" ]; then
 	cat >"$runtime_dir/stdin"
 	export LINE_LAUNCHER_DMENU_IN="$runtime_dir/stdin"
 	export LINE_LAUNCHER_DMENU_OUT="$runtime_dir/selection"
+	if [ -z "$one_off_options" ] && [ -S "$socket" ]; then
+		if reply=$(resident_request "menu ${runtime_dir##*/}"); then
+			case $reply in
+			selected) cat -- "$runtime_dir/selection"; exit 0 ;;
+			cancel|'') exit 1 ;;
+			esac
+		fi
+	fi
 fi
 
 qs_args=(--path "$qml_dir")

@@ -5,6 +5,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "providers"
+import "calculator.js" as Calculator
 import "rofi-search.js" as RofiSearch
 
 ShellRoot {
@@ -250,12 +251,28 @@ ShellRoot {
                     matchFieldsSpec: "exec"
                 })), "ls -l");
 
+            const index = RofiSearch.indexRecords(suite.sampleApps, history);
+            for (const query of ["s", "volume con", "fire", "browser", "-x", "steam -fire",
+                    "LACT", "ыеуфь", "fi -browser", "fox", "xxyyz", "🤔"]) {
+                suite.check("index matches reference for " + query,
+                    suite.names(RofiSearch.searchCatalog(query, index, suite.searchOptions)),
+                    suite.names(suite.searchAuto(query, suite.sampleApps, history)));
+            }
+            for (const [expression, answer] of [["123*6", "738"], ["2^3^2", "512"],
+                    ["(3+4)×2", "14"], ["1,25+0.5", "1.75"], ["-2^2", "-4"], ["5!", "120"],
+                    ["1/0", null], ["2+", null], ["1password", null], ["2;id", null],
+                    ["2 3+4", null], ["171!", null], ["123", null], ["0.1+0.2", "0.3"]]) {
+                suite.check("arithmetic " + expression, Calculator.calculate(expression), answer);
+            }
+
             // --- dmenu ------------------------------------------------------
             suite.dmenu.lines = [
                 "plain line",
                 "abc123\tthe second column",
                 "x\t" + "y".repeat(80)
             ];
+            suite.check("mask cliphist password", suite.dmenu.displayFor("42\tStrong1234!"), "••••••••");
+            suite.check("ordinary lines keep the label", suite.dmenu.displayFor("Strong1234!"), "Strong1234!");
             const piped = suite.dmenu.candidates("");
             suite.check("untabbed line displays whole", piped[0].entry.name, "plain line");
             suite.check("tabbed line displays column two", piped[1].entry.name, "the second column");

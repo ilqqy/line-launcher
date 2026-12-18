@@ -77,6 +77,10 @@ run_suite() {
 status=0
 echo "== wrapper"
 bash "$repo/tests/wrapper.sh" || status=1
+if command -v socat >/dev/null; then
+	echo "== resident socket"
+	bash "$repo/tests/resident/socket.sh" || status=1
+fi
 echo "== launch-wrapper"
 bash "$repo/tests/launch-wrapper.sh" || status=1
 for test_file in "$repo"/tests/*.qml; do
@@ -208,7 +212,6 @@ awk '/^    \/\/ -+ window$/ { exit } { print }' "$repo/shell.qml" >"$work/reside
 cat -- "$repo/tests/resident/harness.qml" >>"$work/resident-suite.qml"
 if ! (
 	unset LINE_LAUNCHER_DMENU_IN LINE_LAUNCHER_DMENU_OUT
-	export LINE_LAUNCHER_RESIDENT=1
 	run_suite "$work/resident-suite.qml"
 ); then
 	status=1
@@ -242,7 +245,6 @@ check_loads shell.qml "$repo" || status=1
 # own path (that is what keeps its IPC apart from one-off instances).
 (
 	unset LINE_LAUNCHER_DMENU_IN LINE_LAUNCHER_DMENU_OUT
-	export LINE_LAUNCHER_RESIDENT=1
 	check_loads resident.qml "$repo/resident.qml"
 ) || status=1
 

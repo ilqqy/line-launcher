@@ -19,6 +19,12 @@ Singleton {
     readonly property var builtinDefaults: ({
         "font": null,
         "fontSize": 14,
+        "panelWidth": 750,
+        "panelRadius": 12,
+        "verticalBias": 0.38,
+        "rows": 8.5,
+        "maskSecrets": true,
+        "downloadDirectory": "",
         "colorsFile": null,
         "colorsFormat": null,
         "accentKey": "auto",
@@ -245,15 +251,17 @@ Singleton {
 
     // launcher.sh stages piped stdin into a file and names an output file.
     // Their presence is what puts the launcher into dmenu mode.
-    readonly property string dmenuInputPath: Quickshell.env("LINE_LAUNCHER_DMENU_IN") || ""
-    readonly property string dmenuOutputPath: Quickshell.env("LINE_LAUNCHER_DMENU_OUT") || ""
+    property string menuDirectory: ""
+    readonly property string initialInput: Quickshell.env("LINE_LAUNCHER_DMENU_IN") || ""
+    readonly property string dmenuInputPath: menuDirectory ? menuDirectory + "/stdin" : initialInput
+    readonly property string dmenuOutputPath: menuDirectory ? menuDirectory + "/selection" : Quickshell.env("LINE_LAUNCHER_DMENU_OUT") || ""
     readonly property bool dmenuMode: root.dmenuInputPath !== ""
 
     // ---------------------------------------------------------- resident
 
     // launcher.sh --daemon: start hidden, hide instead of quitting, and take
-    // show/hide/toggle over IPC. A piped menu is always a one-off process.
-    readonly property bool resident: Quickshell.env("LINE_LAUNCHER_RESIDENT") === "1" && !root.dmenuMode
+    // show/hide/toggle over IPC.
+    readonly property bool resident: Quickshell.env("LINE_LAUNCHER_RESIDENT") === "1" && !root.initialInput
 
     // ---------------------------------------------------------- colour cfg
 
